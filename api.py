@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -94,7 +95,7 @@ def image_type(contents: bytes) -> str | None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "chatgpt-imagegen"}
+    return {"status": "ok", "service": "chatgpt-imagegen", "capabilities": ["reference_roles_v1"]}
 
 
 @app.post("/generate")
@@ -104,6 +105,7 @@ async def generate(
     output_format: str = Form("png"),
     references: List[UploadFile] = File(default=[]),
     authorization: str | None = Header(default=None),
+    reference_roles: str | None = Form(default=None),
 ):
     authorize(authorization)
     prompt = prompt.strip()
@@ -116,6 +118,17 @@ async def generate(
         fail(400, "invalid_size", "Size must be auto or WIDTHxHEIGHT")
     if len(references) > MAX_REFERENCES:
         fail(400, "invalid_references", f"Maximum {MAX_REFERENCES} reference images")
+
+    roles = None
+    if reference_roles is not None:
+        try:
+            roles = json.loads(reference_roles)
+        except (ValueError, TypeError):
+            fail(400, "invalid_reference_roles", "Reference roles must be a JSON array")
+        if (not isinstance(roles, list) or len(roles) != len(references)
+                or any(not isinstance(role, str) or role not in {"base", "subject", "style", "composition"} for role in roles)
+                or roles.count("base") > 1 or ("base" in roles and roles[0] != "base")):
+            fail(400, "invalid_reference_roles", "Assign one valid role to each reference; the optional base must be first")
 
     cli = Path(os.environ.get("IMAGEGEN_CLI_PATH") or Path(__file__).with_name("chatgpt-imagegen")).expanduser().resolve()
     if not cli.is_file():
@@ -139,6 +152,8 @@ async def generate(
             "--quiet", "--no-progress", "--no-style",
             "-o", str(output_path),
         ]
+        if roles is not None:
+            command.extend(["--reference-roles", json.dumps(roles)])
         for index, uploaded in enumerate(references):
             contents = await uploaded.read(MAX_FILE_SIZE + 1)
             if not contents or len(contents) > MAX_FILE_SIZE:
