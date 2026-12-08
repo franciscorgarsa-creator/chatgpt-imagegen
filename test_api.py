@@ -86,6 +86,27 @@ class GenerateAPI(APIFixture, unittest.TestCase):
         self.assertEqual(record["references"], [base64.b64encode(PNG).decode()])
         self.assertFalse(Path(record["output"]).parent.exists(), "temporary images were not removed")
 
+    def test_reference_roles_and_requested_size_reach_the_cli_in_order(self):
+        response = self.client.post("/generate", headers=self.headers,
+            data={"prompt": "Change only the background", "size": "1024x1536", "reference_roles": '["base", "style", "composition"]'},
+            files=[("references", (f"ref-{i}.png", PNG, "image/png")) for i in range(3)])
+        self.assertEqual(response.status_code, 200, response.text)
+        args = json.loads(self.record.read_text())["args"]
+        self.assertEqual(json.loads(args[args.index("--reference-roles") + 1]), ["base", "style", "composition"])
+        self.assertEqual(args[args.index("--size") + 1], "1024x1536")
+        self.assertIn("--no-style", args)
+        self.assertEqual(self.client.get("/health").json()["capabilities"], ["reference_roles_v1"])
+
+    def test_invalid_roles_are_rejected_without_generation(self):
+        for roles in ['{', '{}', '["style", "subject"]', '["unknown"]', '[["style"]]', '["style", "base"]']:
+            with self.subTest(roles=roles):
+                response = self.client.post("/generate", headers=self.headers,
+                    data={"prompt": "Poster", "reference_roles": roles},
+                    files=[("references", ("ref.png", PNG, "image/png"))])
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["detail"]["code"], "invalid_reference_roles")
+        self.assertFalse(self.record.exists())
+
     def test_rejects_wrong_api_token_without_running_cli(self):
         response = self.client.post("/generate", data={"prompt": "poster"}, headers={"Authorization": "Bearer incorrect"})
         self.assertEqual(response.status_code, 401)

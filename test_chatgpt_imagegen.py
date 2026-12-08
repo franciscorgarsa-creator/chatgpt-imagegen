@@ -1908,5 +1908,45 @@ class SslContext(unittest.TestCase):
                          default & ~ssl.VERIFY_X509_STRICT)
 
 
+class ExplicitReferenceRoles(unittest.TestCase):
+    def test_mixed_roles_do_not_force_style_and_layout_references_to_be_subjects(self):
+        payload = cig._build_payload("Change only the background", "1024x1536", "png", "gpt-5.4",
+            refs=[("a", "image/png")] * 4,
+            reference_roles=["base", "subject", "style", "composition"])
+        text = payload["input"][0]["content"][-1]["text"]
+        self.assertIn("Reference 1: Previous approved proposal", text)
+        self.assertIn("Reference 2: Product or subject", text)
+        self.assertIn("Reference 3: Visual style only", text)
+        self.assertIn("Reference 4: Composition only", text)
+        self.assertNotIn("Treat the reference as the canonical subject", text)
+        self.assertEqual(payload["tool_choice"], "required")
+        self.assertEqual(len(payload["input"][0]["content"]), 5)
+        self.assertNotIn("effort", payload["reasoning"])
+
+    def test_cli_keeps_explicit_roles_and_references_aligned(self):
+        with _tmp_xdg(), _in_tmp_cwd() as root:
+            output = root / "output.png"
+            arguments = ["chatgpt-imagegen", "Poster", "--no-style", "--no-progress", "--quiet",
+                "--reference-roles", '["base", "style"]', "--ref", "base.png", "--ref", "style.png", "-o", str(output)]
+            with unittest.mock.patch.object(cig.sys, "argv", arguments), unittest.mock.patch.object(cig, "_dispatch", return_value=(b"image", {})) as dispatch, redirect_stdout(io.StringIO()):
+                self.assertEqual(cig.main(), 0)
+            args = dispatch.call_args.args[0]
+            self.assertEqual(args.reference_roles, ["base", "style"])
+            self.assertEqual(args.resolved_refs, ["base.png", "style.png"])
+
+    def test_web_backend_uses_the_same_reference_roles(self):
+        text = cig._build_web_text("New poster", "1536x1024", reference_roles=["style"])
+        self.assertIn("Visual style only", text)
+        self.assertNotIn("canonical subject", text)
+        self.assertNotIn("image_generation tool", text)
+        self.assertIn("1536x1024", text)
+
+    def test_role_parser_rejects_bad_values_and_misplaced_base(self):
+        self.assertEqual(cig._parse_reference_roles('["base", "style"]'), ["base", "style"])
+        for value in ('{', '{}', '["unknown"]', '[{}]', '["style", "base"]', '["base", "base"]'):
+            with self.subTest(value=value), self.assertRaises(cig.argparse.ArgumentTypeError):
+                cig._parse_reference_roles(value)
+
+
 if __name__ == "__main__":
     unittest.main()
