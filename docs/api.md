@@ -159,28 +159,3 @@ actual distingue los fallos reconocidos y devuelve códigos estables.
 Instala `requirements-test.txt` y ejecuta
 `python -m unittest test_chatgpt_imagegen test_api -v`. Las pruebas de la API
 usan un CLI de prueba en un proceso real; no consumen generación de ChatGPT.
-
-## Roles de referencias de IA Design
-
-`POST /generate` acepta el campo multipart opcional `reference_roles`: un array
-JSON con un rol por archivo `references`, en el mismo orden. Los valores son
-`subject` (producto o sujeto), `style` (acabado visual), `composition`
-(distribución) y `base` (propuesta anterior). Sólo puede existir una base y debe
-ser el primer archivo. La base cuenta dentro del máximo de cuatro referencias.
-Sin el campo se conserva el comportamiento de los clientes anteriores.
-
-La API valida los roles y los transmite al CLI mediante `--reference-roles`,
-con `--no-style`. El CLI genera instrucciones distintas por archivo en ambos
-backends; las referencias de estilo y composición ya no reciben la instrucción
-global de reproducirlas como sujetos. El prompt de edición define qué cambiar.
-Las indicaciones guían al modelo y no garantizan identidad exacta de píxeles.
-
-`GET /health` incluye `capabilities: ["reference_roles_v1"]`. El ERP comprueba
-esta capacidad antes de generar con referencias: si falta, pide actualizar el
-servicio sin ejecutar la generación. Despliega ImageGen antes del nuevo ERP.
-La comprobación HTTP no acredita la sesión ChatGPT ni la calidad del resultado.
-
-Los tamaños cuadrado `1024x1024`, vertical `1024x1536` y horizontal `1536x1024`
-son solicitudes al proveedor. El ERP conserva el tamaño recibido y avisa cuando
-no coincide; no recorta ni amplía automáticamente la imagen. Esta actualización
-mantiene el backend y la autenticación existentes y no activa la API de pago.

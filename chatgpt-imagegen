@@ -515,34 +515,8 @@ def _downsize_reference(src_path: str) -> bytes | None:
 
 # ---------- request ----------
 
-REFERENCE_ROLE_RULES = {
-    "base": "Previous approved proposal: edit this image. Preserve all details except the explicitly requested changes.",
-    "subject": "Product or subject: preserve its identity, geometry, proportions, colors and distinctive details, except for explicitly requested changes.",
-    "style": "Visual style only: borrow its palette, lighting, materials and finish; do not copy its subjects or text.",
-    "composition": "Composition only: borrow the spatial arrangement, hierarchy and framing; do not copy its subjects or text.",
-}
-
-
-def _parse_reference_roles(value: str) -> list[str]:
-    try:
-        roles = json.loads(value)
-    except (TypeError, ValueError):
-        raise argparse.ArgumentTypeError("reference roles must be a JSON array") from None
-    if (not isinstance(roles, list) or len(roles) > 4
-            or any(not isinstance(role, str) or role not in REFERENCE_ROLE_RULES for role in roles)
-            or roles.count("base") > 1 or ("base" in roles and roles[0] != "base")):
-        raise argparse.ArgumentTypeError("invalid reference roles")
-    return roles
-
-
-def _role_reference_text(prompt: str, roles: list[str]) -> str:
-    instructions = [f"Reference {i + 1}: {REFERENCE_ROLE_RULES[role]}" for i, role in enumerate(roles)]
-    return "Interpret each attached image according to its assigned role.\n" + "\n".join(instructions) + f"\nRequest: {prompt}."
-
-
 def _build_web_text(
-    prompt: str, size: str, n_character_refs: int = 0, n_style_refs: int = 0,
-    reference_roles: list[str] | None = None,
+    prompt: str, size: str, n_character_refs: int = 0, n_style_refs: int = 0
 ) -> str:
     """Natural-language image request for the ChatGPT *page* (web backend).
 
@@ -559,9 +533,6 @@ def _build_web_text(
     spells out which leading images are which. The character-only branch keeps
     the original is_edit wording so existing ad-hoc `--ref` behavior is unchanged.
     """
-    if reference_roles is not None:
-        text = "Use your built-in image generator. " + _role_reference_text(prompt, reference_roles)
-        return text + (f" Aspect ratio / size: {size}." if size and size != "auto" else "")
     n_char, n_style = n_character_refs, n_style_refs
     if n_char and n_style:
         text = (
@@ -593,7 +564,6 @@ def _build_web_text(
 def _build_user_text(
     prompt: str, size: str, output_format: str,
     n_character_refs: int = 0, n_style_refs: int = 0,
-    reference_roles: list[str] | None = None,
 ) -> str:
     """Natural-language instruction for the **codex** backend.
 
@@ -606,11 +576,6 @@ def _build_user_text(
     refs set the aesthetic only, character refs are the canonical subject, mixed
     spells out which leading images are which.
     """
-    if reference_roles is not None:
-        text = "Use the image_generation tool. " + _role_reference_text(prompt, reference_roles)
-        if size and size != "auto":
-            text += f" Size: {size}."
-        return text + f" Output format: {output_format}. Produce only the image."
     n_char, n_style = n_character_refs, n_style_refs
     if n_char and n_style:
         user_text = (
@@ -665,7 +630,6 @@ def _build_payload(
     prompt: str, size: str, output_format: str, model: str,
     refs: list[tuple[str, str]] | None = None,
     n_character_refs: int = 0, n_style_refs: int = 0,
-    reference_roles: list[str] | None = None,
 ) -> JsonDict:
     """Build the codex/responses body. When `refs` (list of (b64, mime)) is
     given, attach each as an `input_image` content part ahead of the text and
@@ -676,8 +640,7 @@ def _build_payload(
     """
     user_text = _build_user_text(
         prompt, size, output_format,
-        n_character_refs=n_character_refs, n_style_refs=n_style_refs,
-        reference_roles=reference_roles)
+        n_character_refs=n_character_refs, n_style_refs=n_style_refs)
 
     image_tool: JsonDict = {"type": "image_generation", "output_format": output_format}
     if size and size != "auto":
@@ -1629,8 +1592,7 @@ def run_web(
     _n_char, _n_style = _ref_counts(args, refs)
     user_text = _build_web_text(
         args.gen_prompt, args.size,
-        n_character_refs=_n_char, n_style_refs=_n_style,
-        reference_roles=getattr(args, "reference_roles", None))
+        n_character_refs=_n_char, n_style_refs=_n_style)
 
     def emit(msg: str) -> None:
         if progress:
@@ -2309,8 +2271,7 @@ def run_codex(
     n_char, n_style = _ref_counts(args, refs)
     payload = _build_payload(args.gen_prompt, args.size, args.format, args.model,
                              refs=loaded_refs,
-                             n_character_refs=n_char, n_style_refs=n_style,
-                             reference_roles=getattr(args, "reference_roles", None))
+                             n_character_refs=n_char, n_style_refs=n_style)
 
     with _concurrency_slot("codex", _backend_limit("codex", CODEX_CONCURRENCY_DEFAULT),
                            progress, start):
@@ -4056,8 +4017,6 @@ def main() -> int:
     else:
         parser.add_argument("--format", default="png", choices=["png", "jpeg", "webp"])
     parser.add_argument("--model", default=os.environ.get("CHATGPT_IMAGEGEN_MODEL", "gpt-5.5"))
-    parser.add_argument("--reference-roles", type=_parse_reference_roles, default=None,
-                        help="JSON array of base, subject, style or composition, one per --ref; requires --no-style")
     parser.add_argument(
         "-i", "--ref",
         action="append",
@@ -4161,11 +4120,6 @@ def main() -> int:
              "(macOS `open`, Linux `xdg-open`, Windows default). Best-effort.",
     )
     args = parser.parse_args(argv)
-    if args.reference_roles is not None:
-        if len(args.reference_roles) != len(args.ref or []):
-            parser.error("reference roles must match the number of --ref images")
-        if not args.no_style or args.style_online:
-            parser.error("explicit reference roles require --no-style and cannot use online styles")
     if animate_mode and args.max_drift < 0:
         parser.error("--max-drift must be zero or greater")
     if animate_mode:
@@ -4208,8 +4162,6 @@ def main() -> int:
                                key=lambda r: 0 if r["group"] == "character" else 1)
     _kept_refs, _dropped_refs = _cap_refs(_ordered_refs, REF_ATTACH_CAP)
     args.resolved_refs = [r["ref"] for r in _kept_refs]
-    if args.reference_roles is not None and len(args.reference_roles) != len(args.resolved_refs):
-        parser.error("explicit reference roles require distinct references without truncation")
     args.n_character_refs = sum(1 for r in _kept_refs if r["group"] == "character")
     args.n_style_refs = sum(1 for r in _kept_refs if r["group"] == "style")
 
